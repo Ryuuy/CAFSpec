@@ -679,7 +679,7 @@ def STFT_normalized(complex_signal, Start_point, Start_diff, Final_point, sample
     return dbm_results_smoothed
 
 def STFT(complex_signal, Start_point, Start_diff, Final_point, sample_rate, resolution, 
-         Gaussian=False, interpolation_factor=4, freq_range=None):
+         Gaussian=False, interpolation_factor=4, freq_range=None, color_range=None):
     """
     Perform Short-Time Fourier Transform (STFT) on a complex signal.
 
@@ -773,14 +773,21 @@ def STFT(complex_signal, Start_point, Start_diff, Final_point, sample_rate, reso
 
     # 绘制 STFT 结果
     plt.figure(figsize=(10, 6))
+    # 使用传入的颜色范围参数
+    if color_range is not None and len(color_range) == 2:
+        vmin_val = color_range[0]
+        vmax_val = color_range[1]
+    else:
+        vmin_val = -140  # 默认值
+        vmax_val = -60   # 默认值
     im = plt.imshow(
         dbm_results_filtered,  # **截取后的 STFT 结果**
         extent=[time_axis[0], time_axis[-1], freq_axis_filtered[0], freq_axis_filtered[-1]],
         aspect='auto',
         origin='lower',
         cmap='jet',
-        vmin=-140,  # 直接在 imshow 里设置颜色范围
-        vmax=-60
+        vmin=vmin_val,  # 使用参数设置的颜色范围
+        vmax=vmax_val
     )
     cbar = plt.colorbar(im, label='Channel Strength (dB)')
 
@@ -2248,6 +2255,94 @@ def CompareChannelwithTime(Folder, sampling_rate, time_axis, avgminus=False):
     
     return channel_response_matrix, freq_axis, time_axis
 
+def CompareChannelwithTimeAmplified(Folder, sampling_rate, time_axis, avgminus=False, 
+                                     enable_amplification=True, period=10, amplification=2.0):
+    """
+    Compare the channel response with optional frame amplification.
+    
+    This function is identical to CompareChannelwithTime, but with an optional amplification
+    feature that amplifies every Nth frame (default: every 10th frame) by a factor 
+    (default: 2.0x), matching the logic in v2withoutAmpdiv.py.
+    
+    Parameters:
+    - Folder: str, path to the folder containing Channel0 and Channel1 data
+    - sampling_rate: float, sampling rate of the signal
+    - time_axis: np.ndarray, time axis for the frames
+    - avgminus: bool, whether to subtract median value
+    - enable_amplification: bool, whether to enable frame amplification (default: True)
+    - period: int, period of amplification (default: 10 frames)
+    - amplification: float, amplification factor for the Nth frame (default: 2.0)
+    
+    Returns:
+    - channel_response_matrix: ndarray, complex channel response for all frames
+    - freq_axis: ndarray, frequency axis for the FFT
+    - time_axis: ndarray, time axis for the frames
+    """
+    TxFolder = os.path.join(Folder, "Channel0")  # 不变的
+    RxFolder = os.path.join(Folder, "Channel1")  # 人动的
+    
+    rx_sorted_files, rx_center_freqs, rx_frame_length, _ = process_files(RxFolder)
+    tx_sorted_files, tx_center_freqs, tx_frame_length, _ = process_files(TxFolder)
+    
+    with open(rx_sorted_files[0], "rb") as f:
+        total_data = np.fromfile(f, dtype=np.int16)
+    FFTLength = len(total_data) // 2  # 计算FFT长度
+    
+    if len(rx_sorted_files) != len(tx_sorted_files) or rx_center_freqs != tx_center_freqs or rx_frame_length != tx_frame_length:
+        raise ValueError("The structure of RxFolder and TxFolder must match.")
+    
+    total_frames = rx_frame_length
+    channel_response_matrix = np.zeros((total_frames, FFTLength), dtype=complex)
+    freq_axis = np.linspace(-sampling_rate / 2, sampling_rate / 2, FFTLength, endpoint=False)
+    
+    if enable_amplification:
+        print(f"\n周期性增强设置: 每 {period} 个frame一个周期，第{period}帧放大 {amplification} 倍")
+        amplified_count = 0
+    
+    for frame in range(total_frames):
+        rx_file_path = rx_sorted_files[frame]
+        tx_file_path = tx_sorted_files[frame]
+        
+        rx_I_data, rx_Q_data = read_bin_file(rx_file_path)
+        tx_I_data, tx_Q_data = read_bin_file(tx_file_path)
+        
+        rx_complex_signal = rx_I_data + 1j * rx_Q_data
+        tx_complex_signal = tx_I_data + 1j * tx_Q_data
+        
+        # 应用放大逻辑（与v2withoutAmpdiv.py一致）
+        if enable_amplification:
+            # 每period帧一个周期：第period帧（索引period-1, 2*period-1, 3*period-1...）增强amplification倍
+            if (frame + 1) % period == 0:
+                rx_complex_signal = rx_complex_signal * amplification
+                tx_complex_signal = tx_complex_signal * amplification
+                amplified_count += 1
+                if amplified_count <= 5:  # 只打印前5个
+                    print(f"  第 {frame+1} 帧 (索引{frame}): 能量增强 {amplification} 倍")
+        
+        rx_fft_result = fftshift(fft(rx_complex_signal))
+        tx_fft_result = fftshift(fft(tx_complex_signal))
+        
+        channel_response_matrix[frame, :] = rx_fft_result / tx_fft_result
+    
+    if enable_amplification:
+        print(f"  总共增强了 {amplified_count} 个frame")
+    
+    if avgminus:
+        avg_value = np.median(channel_response_matrix)
+        channel_response_matrix -= avg_value
+    
+    base_folder_name = os.path.basename(os.path.dirname(RxFolder))
+    os.makedirs('picture/NewChannel/phase', exist_ok=True)
+    os.makedirs('picture/NewChannel/Amp', exist_ok=True)
+    
+    output_phase = f'picture/NewChannel/phase/{base_folder_name}_channel_response.png'
+    plot_spectrum(time_axis, freq_axis, np.angle(channel_response_matrix), output_phase, title='Phase Response', ylabel='Frequency (Hz)')
+    
+    output_amp = f'picture/NewChannel/Amp/{base_folder_name}_channel_response.png'
+    plot_spectrum(time_axis, freq_axis, np.abs(channel_response_matrix), output_amp, title='Amplitude Response', ylabel='Frequency (Hz)', vmin=0, vmax=1.6)
+    
+    return channel_response_matrix, freq_axis, time_axis
+
 def OnlyCompareChannel(Folder, DC_Calibration, sampling_rate, avgminus=False):
     """
     Compare the channel response by dividing the spectra from RxFolder and TxFolder.
@@ -2608,6 +2703,8 @@ def CompareChannelAvgFreq(Folder, DC_Calibration, sampling_rate, signalfilter=Fa
     # 构造时间轴
     time_axis = np.array(valid_frames) * FFTLength / sampling_rate
     channel_response_matrix = np.array(channel_response_matrix)
+
+    return channel_response_matrix, time_axis
 
     # 绘制振幅和相位
     # amplitude_output_file = os.path.join(Folder, "Channel_Response_Amplitude.png")
@@ -3926,6 +4023,118 @@ def plot_time_complexpha(Complex):
     plt.grid(True)
     plt.show()
 
+def plot_frames_with_boundaries(signaldata_folder, start_frame=40, end_frame=60, channel='Channel0', sampling_rate=15e6):
+    """
+    读取signaldata文件夹中指定范围的frame，拼接后在时间轴上绘制，并用虚线标记每个frame的边界。
+    
+    Parameters:
+    - signaldata_folder: str, signaldata文件夹路径（例如 "./signaldata/20251216walknon/"）
+    - start_frame: int, 起始frame编号（默认40）
+    - end_frame: int, 结束frame编号（默认60，不包含）
+    - channel: str, 通道名称，'Channel0' 或 'Channel1'（默认'Channel0'）
+    - sampling_rate: float, 采样率（默认15e6 Hz）
+    
+    Returns:
+    - combined_signal: np.ndarray, 拼接后的信号
+    - frame_boundaries: list, 每个frame在组合信号中的边界位置（采样点索引）
+    """
+    import os
+    
+    # 构建完整路径
+    channel_folder = os.path.join(signaldata_folder, channel)
+    
+    if not os.path.exists(channel_folder):
+        raise ValueError(f"文件夹不存在: {channel_folder}")
+    
+    # 获取排序后的文件列表
+    sorted_files = process_files_fast(channel_folder)
+    
+    if len(sorted_files) < end_frame:
+        raise ValueError(f"文件数量不足: 需要至少{end_frame}个frame，但只有{len(sorted_files)}个")
+    
+    # 读取指定范围的frame
+    frame_signals = []
+    frame_boundaries = [0]  # 第一个边界在0位置
+    frame_lengths = []
+    
+    print(f"读取第{start_frame}到第{end_frame-1}个frame...")
+    for frame_idx in range(start_frame, end_frame):
+        if frame_idx >= len(sorted_files):
+            print(f"警告: frame {frame_idx} 不存在，停止读取")
+            break
+        
+        file_path = sorted_files[frame_idx]
+        I_data, Q_data = read_bin_file(file_path)
+        frame_signal = I_data + 1j * Q_data
+        frame_signals.append(frame_signal)
+        frame_lengths.append(len(frame_signal))
+        
+        # 记录边界位置（累加长度）
+        next_boundary = frame_boundaries[-1] + len(frame_signal)
+        frame_boundaries.append(next_boundary)
+        
+        print(f"  Frame {frame_idx}: {len(frame_signal)} 采样点")
+    
+    # 拼接所有frame
+    combined_signal = np.concatenate(frame_signals)
+    total_samples = len(combined_signal)
+    total_time = total_samples / sampling_rate
+    
+    print(f"\n拼接完成:")
+    print(f"  总采样点数: {total_samples}")
+    print(f"  总时间: {total_time:.4f} 秒")
+    print(f"  Frame数量: {len(frame_signals)}")
+    
+    # 创建时间轴（秒）
+    time_axis = np.arange(total_samples) / sampling_rate
+    
+    # 计算信号的幅度
+    magnitude = np.abs(combined_signal)
+    
+    # 绘制信号
+    plt.figure(figsize=(14, 8))
+    plt.plot(time_axis, magnitude, label="Signal Amplitude", color="blue", linewidth=1.5)
+    
+    # 绘制frame边界虚线（20条虚线，因为40-60是20个frame）
+    # frame_boundaries包含21个点（0, frame1_end, frame2_end, ..., frame20_end）
+    for i, boundary_idx in enumerate(frame_boundaries):
+        if boundary_idx < total_samples:
+            boundary_time = boundary_idx / sampling_rate
+            plt.axvline(x=boundary_time, color='red', linestyle='--', linewidth=1.5, alpha=0.7)
+            # 标记frame编号
+            if i < len(frame_boundaries) - 1:
+                frame_num = start_frame + i
+                plt.text(boundary_time, magnitude.max() * 0.95, f'F{frame_num}', 
+                        rotation=90, verticalalignment='bottom', fontsize=8, color='red')
+    
+    # 特别标记第50帧（应该是2倍放大的帧）
+    frame_50_idx = 50 - start_frame
+    if 0 <= frame_50_idx < len(frame_boundaries) - 1:
+        frame_50_start_time = frame_boundaries[frame_50_idx] / sampling_rate
+        frame_50_end_time = frame_boundaries[frame_50_idx + 1] / sampling_rate
+        plt.axvspan(frame_50_start_time, frame_50_end_time, alpha=0.2, color='yellow', 
+                   label='Frame 50 (2x amplified)')
+    
+    plt.xlabel("Time (s)", fontsize=14)
+    plt.ylabel("Amplitude", fontsize=14)
+    plt.title(f"Signal Amplitude: Frames {start_frame}-{end_frame-1} from {channel}\n"
+              f"Red dashed lines: Frame boundaries ({len(frame_boundaries)-1} frames)", fontsize=14)
+    plt.legend(fontsize=12)
+    plt.grid(True, alpha=0.3)
+    plt.tight_layout()
+    
+    # 保存图片
+    save_dir = 'picture/frame_analysis/'
+    os.makedirs(save_dir, exist_ok=True)
+    base_name = os.path.basename(signaldata_folder.strip('/'))
+    save_path = os.path.join(save_dir, f"{base_name}_{channel}_frames_{start_frame}_{end_frame-1}.png")
+    plt.savefig(save_path, dpi=150, bbox_inches='tight')
+    print(f"\n图片已保存至: {save_path}")
+    
+    plt.show()
+    
+    return combined_signal, frame_boundaries
+
 def save_bin_file(file_path, data):
     """
     将复数信号数据保存到二进制文件中，存储为 int16 类型。
@@ -4537,7 +4746,17 @@ def analyze_signal_durations(complex_signal, end_threshold=80, end_count=10, sta
     return start_times, percentile_width
 
 
-def lazyrawprocess(rawdatafolder):
+def lazyrawprocess(rawdatafolder, enable_amplification=True, period=10, amplification=2.0):
+    """
+    Process raw data with optional frame amplification before frame splitting.
+    
+    Parameters:
+    - rawdatafolder: str, path to the raw data folder
+    - enable_amplification: bool, whether to enable frame amplification (default: True)
+                         每10帧放大一帧的逻辑，与v2withoutAmpdiv.py一致
+    - period: int, period of amplification (default: 10 frames)
+    - amplification: float, amplification factor for the Nth frame (default: 2.0)
+    """
     TxFolder = os.path.join(rawdatafolder, "Channel0")
     RxFolder = os.path.join(rawdatafolder, "Channel1")
     tx_sorted_files = process_files_fast(TxFolder)
@@ -4553,13 +4772,59 @@ def lazyrawprocess(rawdatafolder):
 
     # 使用一个更具描述性的变量名，例如 p5_width (percentile 5 width)
     p5_width = None
+    
+    if enable_amplification:
+        print(f"\n周期性增强设置: 每 {period} 个frame一个周期，第{period}帧放大 {amplification} 倍（拆帧前）")
+        # 获取单个frame的长度（用于定位放大位置）
+        with open(tx_sorted_files[0], "rb") as f:
+            first_frame_data = np.fromfile(f, dtype=np.int16)
+            frame_length = len(first_frame_data) // 2  # 复数信号长度
+        print(f"单个frame长度: {frame_length} 采样点")
 
     for i in range(0, total_frames, 200):
         print("i=", i)
         frame_range = list(range(i, min(i + 200, total_frames)))
 
-        rawcomplexsignal_tx = combine_selected_signals(TxFolder, frame_range)
-        rawcomplexsignal_rx = combine_selected_signals(RxFolder, frame_range)
+        # 在拆帧之前应用放大逻辑（与v2withoutAmpdiv.py一致）
+        # 方法：在组合信号时逐个frame处理，如果符合条件就放大
+        if enable_amplification:
+            amplified_count = 0
+            combined_signal_tx = np.array([], dtype=np.complex64)
+            combined_signal_rx = np.array([], dtype=np.complex64)
+            rx_sorted_files = process_files_fast(RxFolder)
+            tx_sorted_files = process_files_fast(TxFolder)
+            
+            # 逐个frame处理（与v2withoutAmpdiv.py的逻辑完全一致）
+            for local_idx, global_frame_idx in enumerate(frame_range):
+                # 读取Tx frame
+                tx_I_data, tx_Q_data = read_bin_file(tx_sorted_files[global_frame_idx])
+                tx_frame_signal = tx_I_data + 1j * tx_Q_data
+                
+                # 读取Rx frame
+                rx_I_data, rx_Q_data = read_bin_file(rx_sorted_files[global_frame_idx])
+                rx_frame_signal = rx_I_data + 1j * rx_Q_data
+                
+                # 每period帧一个周期：第period帧（索引period-1, 2*period-1, 3*period-1...）增强amplification倍
+                if (global_frame_idx + 1) % period == 0:
+                    tx_frame_signal = tx_frame_signal * amplification
+                    rx_frame_signal = rx_frame_signal * amplification
+                    amplified_count += 1
+                    if amplified_count <= 5:  # 只打印前5个
+                        print(f"  第 {global_frame_idx+1} 帧 (全局索引{global_frame_idx}): 能量增强 {amplification} 倍")
+                
+                # 拼接到组合信号
+                combined_signal_tx = np.concatenate((combined_signal_tx, tx_frame_signal))
+                combined_signal_rx = np.concatenate((combined_signal_rx, rx_frame_signal))
+            
+            rawcomplexsignal_tx = combined_signal_tx
+            rawcomplexsignal_rx = combined_signal_rx
+            
+            if amplified_count > 0:
+                print(f"  本批次增强了 {amplified_count} 个frame")
+        else:
+            # 不使用放大时，直接调用原来的函数
+            rawcomplexsignal_tx = combine_selected_signals(TxFolder, frame_range)
+            rawcomplexsignal_rx = combine_selected_signals(RxFolder, frame_range)
 
         if i == 0:
             # 首次迭代，调用修改后的函数计算第5百分位的宽度
@@ -4709,7 +4974,7 @@ def lazydoppler(newfoldername, sampling_rate, selectfreq, Start_diff, STFTsampli
         base_filename = os.path.basename(newfoldername.strip('/'))
         
         # 将提取出的文件名传递给 nolinearSTFT 函数
-        nolinearSTFT(time, combinedsignalstable, resolution, freq_range=STFTfreqrange, output_filename_base=base_filename)
+        nolinearSTFT(time, combinedsignalstable, resolution, freq_range=STFTfreqrange, output_filename_base=base_filename, color_range=[-65, -40])
         calculate_global_doppler_spectrum(
             timeaxis=time, 
             complexsignal=combinedsignalstable, 
@@ -4717,7 +4982,7 @@ def lazydoppler(newfoldername, sampling_rate, selectfreq, Start_diff, STFTsampli
             output_filename_base=base_filename
         )
     else:
-        STFT(combinedsignalstable, 0, Start_diff, len(combinedsignalstable), STFTsampling_rate, resolution, freq_range=STFTfreqrange)
+        STFT(combinedsignalstable, 0, Start_diff, len(combinedsignalstable), STFTsampling_rate, resolution, freq_range=STFTfreqrange, color_range=[-65, -40])
 
         # H_fr_matrix = np.fft.fftshift(np.fft.fft(combinedsignalstable))  # 对时间轴 (t) 做 FFT
         # H_fr_energy = np.abs(H_fr_matrix) ** 2
@@ -5361,4 +5626,6 @@ if __name__ == "__main__":
     #lazyChannel(Channelfolder_name,15e6)
 
     lazydoppler(Channelfolder_name,15e6,0,100,2000,200,avgcenterfreq=True,nolinear=True,STFTfreqrange=[-400,400])
+    
+    #plot_frames_with_boundaries("./signaldata/20251216walknon/", start_frame=40, end_frame=60, channel='Channel0', sampling_rate=15e6)
     

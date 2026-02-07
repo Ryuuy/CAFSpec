@@ -97,10 +97,10 @@ def paper_style_analysis(data_path, sampling_rate=15e6, Tw=0.1, step=0.02, color
     
     total_files = len(tx_files) if not use_rx2 else min(len(tx_files), len(rx_files))
     
-    # 2. 拼接所有数据（每10个frame增强能量）
-    period = 10  # 每10个frame一个周期
-    amplification = 1.0  # 放大倍数
-    print(f"\n周期性增强设置: 每 {period} 个frame放大 {amplification} 倍")
+    # 2. 拼接所有数据（周期性增强能量：每10帧一个周期，第10帧增强2倍）
+    period = 10  # 10帧一个周期
+    amplification = 2.0  # 放大倍数（第10帧）
+    print(f"\n周期性增强设置: 每 {period} 个frame一个周期，第10帧放大 {amplification} 倍")
     
     if correlation_type == 'tx_tx':
         print(f"正在拼接 {total_files} 个文件（Tx-Tx self-correlation, Channel0）...")
@@ -108,7 +108,7 @@ def paper_style_analysis(data_path, sampling_rate=15e6, Tw=0.1, step=0.02, color
         amplified_count = 0
         for i in tqdm.tqdm(range(total_files), desc="加载文件"):
             tx_data = np.fromfile(tx_files[i], dtype=np.int16).astype(np.float32).view(np.complex64)
-            # 每10个frame中的第10个（索引9, 19, 29...）增强能量
+            # 每10帧一个周期：第10帧（索引9, 19, 29...）增强2倍
             if (i + 1) % period == 0:
                 tx_data = tx_data * amplification
                 amplified_count += 1
@@ -125,7 +125,7 @@ def paper_style_analysis(data_path, sampling_rate=15e6, Tw=0.1, step=0.02, color
         amplified_count = 0
         for i in tqdm.tqdm(range(total_files), desc="加载文件"):
             rx_data = np.fromfile(tx_files[i], dtype=np.int16).astype(np.float32).view(np.complex64)
-            # 每10个frame中的第10个（索引9, 19, 29...）增强能量
+            # 每10帧一个周期：第10帧（索引9, 19, 29...）增强2倍
             if (i + 1) % period == 0:
                 rx_data = rx_data * amplification
                 amplified_count += 1
@@ -144,7 +144,7 @@ def paper_style_analysis(data_path, sampling_rate=15e6, Tw=0.1, step=0.02, color
         for i in tqdm.tqdm(range(total_files), desc="加载文件"):
             rx1_data = np.fromfile(tx_files[i], dtype=np.int16).astype(np.float32).view(np.complex64)
             rx2_data = np.fromfile(rx_files[i], dtype=np.int16).astype(np.float32).view(np.complex64)
-            # 每10个frame中的第10个（索引9, 19, 29...）增强能量
+            # 每10帧一个周期：第10帧（索引9, 19, 29...）增强2倍
             if (i + 1) % period == 0:
                 rx1_data = rx1_data * amplification
                 rx2_data = rx2_data * amplification
@@ -332,6 +332,7 @@ def paper_style_analysis(data_path, sampling_rate=15e6, Tw=0.1, step=0.02, color
     cbar = fig.colorbar(mesh, ax=ax)
     cbar.set_label('Relative Power (dB)', fontsize=cbar_label_size)
     cbar.ax.tick_params(labelsize=tick_size)
+    # colorbar的范围会自动使用pcolormesh中设置的vmin和vmax
     
     ax.set_xlabel('Time (s)', fontsize=axis_label_size)
     ax.set_ylabel('Doppler Frequency (Hz)', fontsize=axis_label_size)
@@ -381,34 +382,34 @@ if __name__ == "__main__":
     # 运行 Tx-Tx 自相关 - 3_Walking_far_diff_before
     print("=" * 60)
     print("=" * 60)
-    paper_style_analysis(
-        './data/20251216walknon/',
-        sampling_rate=15e6,
-        Tw=0.3,
-        step=0.02,
-        color_range=[20, 60],  # 锁定颜色范围
-        freq_range=[-500, 500],  # 频率范围 -2000 到 2000 Hz
-        window_type='blackman',
-        correlation_type='rx1_rx1'  # rx1_rx1
-    )
+    # paper_style_analysis(
+    #     './data/20251216walknon/',
+    #     sampling_rate=15e6,
+    #     Tw=0.3,
+    #     step=0.02,
+    #     color_range=[20, 60],  # 锁定颜色范围
+    #     freq_range=[-500, 500],  # 频率范围 -2000 到 2000 Hz
+    #     window_type='blackman',
+    #     correlation_type='rx1_rx1'  # rx1_rx1
+    # )
     
-    # 第二个文件夹：20251216walknon (正常数据，不应用拉伸)
+    # # 第二个文件夹：20251216walknon (正常数据，不应用拉伸)
+    # paper_style_analysis(
+    #     './data/20251216walknon/',
+    #     sampling_rate=15e6,
+    #     Tw=0.3,
+    #     step=0.02,
+    #     color_range=[20, 60],  # 锁定颜色范围
+    #     freq_range=[-500, 500],  # 频率范围 -2000 到 2000 Hz
+    #     window_type='blackman',
+    #     correlation_type='tx_tx'  # tx-tx自相关
+    # )
     paper_style_analysis(
         './data/20251216walknon/',
         sampling_rate=15e6,
         Tw=0.3,
         step=0.02,
-        color_range=[20, 60],  # 锁定颜色范围
-        freq_range=[-500, 500],  # 频率范围 -2000 到 2000 Hz
-        window_type='blackman',
-        correlation_type='tx_tx'  # tx-tx自相关
-    )
-    paper_style_analysis(
-        './data/20251216walknon/',
-        sampling_rate=15e6,
-        Tw=0.3,
-        step=0.02,
-        color_range=[20, 60],  # 锁定颜色范围
+        color_range=[40, 70],  # 锁定颜色范围（下限40，上限70）
         freq_range=[-500, 500],  # 频率范围 -2000 到 2000 Hz
         window_type='blackman',
         correlation_type=''  # Tx-Rx1自相关
